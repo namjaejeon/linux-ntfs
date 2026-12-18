@@ -5524,18 +5524,29 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
 	WARN_ON(rlc->vcn != vcn);
 	lcn = rlc->lcn;
 	clu_count = rlc->length;
-	old_rl_count = ni->runlist.count;
-	old_rl = kmemdup(ni->runlist.rl,
-			 old_rl_count * sizeof(*old_rl), GFP_NOFS);
-	if (!old_rl) {
-		err = -ENOMEM;
-		if (ntfs_cluster_free_from_rl(vol, rlc)) {
-			ntfs_error(vol->sb,
-				   "Failed to free cluster allocation after runlist backup failure.");
-			NVolSetErrors(vol);
+
+	if (!update_mp) {
+		u64 free = atomic64_read(&vol->free_clusters) * 100;
+
+		do_div(free, vol->nr_clusters);
+		if (free <= 5)
+			update_mp = true;
+	}
+
+	if (update_mp) {
+		old_rl_count = ni->runlist.count;
+		old_rl = kvmemdup(ni->runlist.rl,
+				  old_rl_count * sizeof(*old_rl), GFP_NOFS);
+		if (!old_rl) {
+			err = -ENOMEM;
+			if (ntfs_cluster_free_from_rl(vol, rlc)) {
+				ntfs_error(vol->sb,
+					   "Failed to free cluster allocation after runlist backup failure.");
+				NVolSetErrors(vol);
+			}
+			kvfree(rlc);
+			goto out;
 		}
-		kvfree(rlc);
-		goto out;
 	}
 
 	rl = ntfs_runlists_merge(&ni->runlist, rlc, 0, &new_rl_count);
@@ -5550,14 +5561,6 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
 	ni->runlist.rl = rl;
 	ni->runlist.count = new_rl_count;
 
-	if (!update_mp) {
-		u64 free = atomic64_read(&vol->free_clusters) * 100;
-
-		do_div(free, vol->nr_clusters);
-		if (free <= 5)
-			update_mp = true;
-	}
-
 	if (update_mp) {
 		ntfs_attr_reinit_search_ctx(ctx);
 		err = ntfs_attr_update_mapping_pairs_locked(ni, 0, ni);
@@ -5569,6 +5572,7 @@ int ntfs_attr_map_cluster(struct ntfs_inode *ni, s64 vcn_start, s64 *lcn_start,
 				ntfs_error(vol->sb,
 					   "Failed to free cluster allocation. Leaving inconsistent metadata.\n");
 				NVolSetErrors(vol);
+				err = -EIO;
 				goto out;
 			}
 
