@@ -5,6 +5,7 @@
  * Copyright (c) 2025 LG Electronics Co., Ltd.
  */
 
+#include <linux/sched/mm.h>
 #include <linux/writeback.h>
 
 #include "attrib.h"
@@ -1006,10 +1007,15 @@ static ssize_t ntfs_writeback_range(struct iomap_writepage_ctx *wpc,
 	    offset >= wpc->iomap.offset + wpc->iomap.length) {
 		int error;
 
+retry:
 		error = __ntfs_write_iomap_begin(wpc->inode, offset,
 				NTFS_I(wpc->inode)->allocated_size - offset,
 				IOMAP_WRITE, &wpc->iomap,
 				NTFS_IOMAP_FLAGS_WRITEBACK);
+		if (error == -ENOMEM && !fatal_signal_pending(current)) {
+			memalloc_retry_wait(GFP_NOFS);
+			goto retry;
+		}
 		if (error)
 			return error;
 	}
